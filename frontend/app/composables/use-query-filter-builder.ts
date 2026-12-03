@@ -29,6 +29,8 @@ export interface FieldPlaceholderKeyword {
 export interface OrganizerBase {
   id: string;
   name: string;
+  /** Users have a full name instead of a name. */
+  fullName?: string | null;
 }
 
 export type FieldType
@@ -155,6 +157,17 @@ export function getDefaultFieldValue(type: FieldType): FieldValue | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * Whether the filter can't be shown as one chip per field: it uses OR, grouping,
+ * or more than one rule for the same field.
+ */
+export function isAdvancedFilter(fields: Field[]): boolean {
+  const names = new Set(fields.map(field => field.name));
+  return names.size < fields.length || fields.some((field, index) =>
+    (index > 0 && field.logicalOperator?.value === "OR") || !!field.leftParenthesis || !!field.rightParenthesis,
+  );
 }
 
 export function useQueryFilterBuilder() {
@@ -715,12 +728,24 @@ export function useQueryFilterBuilder() {
     return value;
   }
 
+  /** The fields a filter applies. Unless the filter is advanced, chips still being filled in are left out so they don't invalidate the rest. */
+  function getAppliedFields(fields: Field[]): Field[] {
+    return isAdvancedFilter(fields) ? fields : fields.filter(field => !!buildQueryFilterString([field], false));
+  }
+
+  /** The query filter string for the applied fields. */
+  function buildAppliedQueryFilterString(fields: Field[]): string {
+    return buildQueryFilterString(getAppliedFields(fields), isAdvancedFilter(fields));
+  }
+
   return {
     logOps,
     placeholderKeywords,
     formatFieldValue,
     getRelOps,
     buildQueryFilterString,
+    buildAppliedQueryFilterString,
+    getAppliedFields,
     fieldsFromJSON,
     fieldsToJSON,
     parseQueryFilterString,

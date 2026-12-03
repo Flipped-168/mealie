@@ -9,20 +9,10 @@ import { useUserSearchQuery, useUserSortPreferences } from "~/composables/use-us
 import {
   type Field,
   type FieldDefinition,
+  isAdvancedFilter,
   useQueryFilterBuilder,
 } from "~/composables/use-query-filter-builder";
 import { type RecipeFilterFieldName, useRecipeFilterFields } from "~/composables/use-recipe-filter-fields";
-
-/**
- * Whether the filter can't be shown as one chip per field: it uses OR, grouping,
- * or more than one rule for the same field.
- */
-export function isAdvancedFilter(fields: Field[]): boolean {
-  const names = new Set(fields.map(field => field.name));
-  return names.size < fields.length || fields.some((field, index) =>
-    (index > 0 && field.logicalOperator?.value === "OR") || !!field.leftParenthesis || !!field.rightParenthesis,
-  );
-}
 
 /**
  * Filters used to be separate `?tags=...&requireAllTags=true` style params. Convert those
@@ -76,7 +66,6 @@ const ORGANIZER_FIELDS: Record<string, RecipeFilterFieldName> = {
 
 interface RecipeExplorerSearchState {
   state: Ref<{
-    auto: boolean;
     ready: boolean;
     search: string;
     orderBy: string;
@@ -105,10 +94,9 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
   const { isOwnGroup } = useLoggedInState();
   const searchQuery = useUserSearchQuery();
   const sortPreferences = useUserSortPreferences();
-  const { buildQueryFilterString, fieldsFromJSON, getFieldFromFieldDef, isOrganizerType, parseQueryFilterString } = useQueryFilterBuilder();
+  const { buildAppliedQueryFilterString, buildQueryFilterString, fieldsFromJSON, getFieldFromFieldDef, isOrganizerType, parseQueryFilterString } = useQueryFilterBuilder();
 
-  // Users are private, so only members of the group can filter by them
-  const fieldDefs = useRecipeFilterFields({ exclude: isOwnGroup.value ? [] : ["user_id"] });
+  const fieldDefs = useRecipeFilterFields();
   const stores = useOrganizerStores(fieldDefs.map(fieldDef => fieldDef.type).filter(isOrganizerType));
 
   const queryDefaults = {
@@ -118,7 +106,6 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
   };
 
   const state = ref({
-    auto: true,
     ready: false,
     search: queryDefaults.search,
     orderBy: queryDefaults.orderBy,
@@ -136,16 +123,6 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
     sortPreferences.value.orderDirection = newValue;
   });
 
-  /** Chips that are still being filled in are left out, so they don't invalidate the rest of the filter. */
-  function buildFilterString(): string {
-    if (isAdvancedFilter(filterFields.value)) {
-      return buildQueryFilterString(filterFields.value, true);
-    }
-
-    const complete = filterFields.value.filter(field => !!buildQueryFilterString([field], false));
-    return buildQueryFilterString(complete, false);
-  }
-
   function calcPassedQuery(): RecipeSearchQuery {
     const orderBy = !isOwnGroup.value && state.value.orderBy === "last_made"
       ? queryDefaults.orderBy
@@ -155,7 +132,7 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
       search: state.value.search ? state.value.search : "",
       orderBy,
       orderDirection: state.value.orderDirection,
-      queryFilter: buildFilterString() || undefined,
+      queryFilter: buildAppliedQueryFilterString(filterFields.value) || undefined,
     };
   }
 
@@ -209,7 +186,6 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
     passedQuery.value = newQueryValue;
     // Only add a query param when it's not the default value
     const query = {
-      auto: state.value.auto ? undefined : "false",
       search: passedQuery.value.search === queryDefaults.search ? undefined : passedQuery.value.search,
       queryFilter: passedQuery.value.queryFilter,
     };
@@ -241,10 +217,6 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
 
   async function hydrateSearch() {
     const query = router.currentRoute.value.query;
-    if (query.auto?.length) {
-      state.value.auto = query.auto === "true";
-    }
-
     state.value.search = (query.search as string) || queryDefaults.search;
     state.value.orderBy = sortPreferences.value.orderBy;
     state.value.orderDirection = sortPreferences.value.orderDirection as "asc" | "desc";
@@ -296,9 +268,15 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
 
   watch(
     () => route.query,
-    () => {
+    async () => {
       if (!Object.keys(route.query).length) {
         reset();
+        return;
+      }
+
+      // A link (e.g. to the user's favorites) can change the filter while the explorer is open
+      if (state.value.ready && (route.query.queryFilter || undefined) !== passedQuery.value.queryFilter) {
+        await hydrateSearch();
       }
     },
   );
@@ -311,7 +289,7 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
       filterFields,
     ],
     async () => {
-      if (state.value.ready && state.value.auto) {
+      if (state.value.ready) {
         await search();
       }
     },
@@ -333,6 +311,11 @@ function createRecipeExplorerSearchState(): RecipeExplorerSearchState {
     filterItems,
     initialize,
   };
+}
+
+/** The recipe explorer, filtered to the recipes a user has favorited. */
+export function getFavoritesRoute(groupSlug: string, userId: string) {
+  return { path: `/g/${groupSlug}`, query: { queryFilter: `favorited_by.id IN ["${userId}"]` } };
 }
 
 export function useRecipeExplorerSearch(groupSlug: ComputedRef<string>): RecipeExplorerSearchState {
